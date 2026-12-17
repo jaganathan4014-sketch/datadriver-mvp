@@ -1,185 +1,164 @@
+import os
+import secrets
 from flask import Flask, render_template_string, request, redirect, url_for, session
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 import boto3
 
 app = Flask(__name__)
-app.secret_key = "datadriver-real-scanner"
+app.secret_key = os.environ.get("SECRET_KEY", secrets.token_hex(32))
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SECURE=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+)
 
-HTML_TEMPLATE = """
-<!DOCTYPE html>
+limiter = Limiter(get_remote_address, app=app, default_limits=["60 per minute"])
+
+@app.after_request
+def add_security_headers(resp):
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    return resp
+
+PAGE_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <title>DD — DataDriver | Real AWS FinOps & DPDP Scanner</title>
-    <script src="https://tailwindcss.com"></script>
+<meta charset="UTF-8">
+<title>DataDriver — Zero-Trust Cloud Security & FinOps</title>
+<script src="https://tailwindcss.com"></script>
 </head>
-<body class="bg-slate-950 text-slate-100 font-sans min-h-screen">
-    {% if not session.get('company') %}
-    <div class="flex items-center justify-center min-h-screen px-4">
-        <div class="bg-slate-900 border border-slate-800 p-8 rounded-2xl shadow-2xl w-full max-w-md">
-            <h1 class="text-3xl font-extrabold text-sky-400 text-center">🛡️ DD — DataDriver</h1>
-            <p class="text-slate-400 text-sm text-center mt-1 mb-6">Real-Time AWS Cost & DPDP Security Scanner</p>
-            <form method="POST" action="/login" class="space-y-4">
-                <input type="text" name="company" required placeholder="Company Name" class="w-full px-4 py-2 rounded-lg bg-slate-800 border border-slate-700">
-                <input type="email" name="email" required placeholder="Work Email" class="w-full px-4 py-2 rounded-lg bg-slate-800 border border-slate-700">
-                <input type="password" name="password" required placeholder="Password" class="w-full px-4 py-2 rounded-lg bg-slate-800 border border-slate-700">
-                <button type="submit" class="w-full bg-sky-500 hover:bg-sky-600 text-slate-950 font-bold py-2.5 rounded-lg">Login →</button>
-            </form>
-        </div>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+{% if not session.get('org') %}
+<div class="flex items-center justify-center min-h-screen p-4">
+  <div class="bg-slate-900 border border-slate-800 p-8 rounded-2xl w-full max-w-md shadow-xl">
+    <h1 class="text-2xl font-bold text-sky-400 text-center">DD — DataDriver</h1>
+    <p class="text-xs text-slate-400 text-center mt-1 mb-6">Zero-Trust Cloud Security & DPDP Guardrail</p>
+    <form method="POST" action="/login" class="space-y-4">
+      <input type="text" name="org" required placeholder="Organization Name" class="w-full px-4 py-2 rounded bg-slate-800 border border-slate-700">
+      <input type="email" name="email" required placeholder="Work Email" class="w-full px-4 py-2 rounded bg-slate-800 border border-slate-700">
+      <input type="password" name="pwd" required minlength="8" placeholder="Password (min 8 chars)" class="w-full px-4 py-2 rounded bg-slate-800 border border-slate-700">
+      <button type="submit" class="w-full bg-sky-500 hover:bg-sky-600 text-slate-950 font-bold py-2.5 rounded">Secure Login</button>
+    </form>
+  </div>
+</div>
+{% else %}
+<nav class="bg-slate-900 border-b border-slate-800 px-6 py-4 flex justify-between items-center">
+  <span class="font-bold text-sky-400">DD — DataDriver | {{ session['org'] }}</span>
+  <a href="/logout" class="text-xs text-slate-400 hover:text-white">Logout</a>
+</nav>
+<div class="max-w-5xl mx-auto p-6">
+  <div class="bg-slate-900 border border-slate-800 p-6 rounded-xl mb-6">
+    <h2 class="text-lg font-bold">Zero-Trust Cross-Account AWS Scan</h2>
+    <p class="text-xs text-slate-400 mb-4">Uses temporary STS AssumeRole tokens. Zero keys stored; memory wiped post-scan.</p>
+    <form method="POST" action="/scan" class="grid grid-cols-1 md:grid-cols-4 gap-3">
+      <input type="text" name="role_arn" required placeholder="arn:aws:iam::123456789012:role/DDReadOnly" class="bg-slate-800 border border-slate-700 px-3 py-2 rounded text-sm">
+      <input type="text" name="ext_id" required value="dd-trust-2026" class="bg-slate-800 border border-slate-700 px-3 py-2 rounded text-sm">
+      <select name="region" class="bg-slate-800 border border-slate-700 px-3 py-2 rounded text-sm">
+        <option value="ap-south-1">ap-south-1 (Mumbai)</option>
+        <option value="ap-south-2">ap-south-2 (Hyderabad)</option>
+      </select>
+      <button type="submit" class="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold px-4 py-2 rounded">Run Zero-Trust Scan</button>
+    </form>
+  </div>
+  {% if err %}<div class="bg-rose-950 border border-rose-500 text-rose-300 p-3 rounded mb-6">{{ err }}</div>{% endif %}
+  {% if items is not none %}
+  <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+    <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl">
+      <p class="text-xs text-slate-400">MONTHLY SAVINGS</p>
+      <p class="text-2xl font-bold text-emerald-400">₹{{ "{:,}".format(savings) }}</p>
+    </div>
+    <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl">
+      <p class="text-xs text-slate-400">RISKS FOUND</p>
+      <p class="text-2xl font-bold text-rose-400">{{ items|length }}</p>
+    </div>
+    <div class="bg-slate-900 border border-slate-800 p-4 rounded-xl">
+      <p class="text-xs text-slate-400">DPDP SCORE</p>
+      <p class="text-2xl font-bold text-amber-400">{{ score }} / 100</p>
+    </div>
+  </div>
+  <div class="bg-slate-900 border border-slate-800 rounded-xl divide-y divide-slate-800">
+    {% for f in items %}
+    <div class="p-4 flex justify-between items-center">
+      <div>
+        <span class="text-xs font-bold text-rose-400">[{{ f.sev }}]</span>
+        <span class="text-xs text-sky-400 ml-2">{{ f.cat }}</span>
+        <p class="font-semibold text-sm mt-1">{{ f.res }} — {{ f.msg }}</p>
+      </div>
+      {% if f.save > 0 %}<span class="text-emerald-400 text-sm font-bold">₹{{ f.save }}/mo</span>{% endif %}
     </div>
     {% else %}
-    <nav class="bg-slate-900 border-b border-slate-800 px-6 py-4 flex justify-between items-center">
-        <span class="text-xl font-extrabold text-sky-400">🛡️ DD — DataDriver ({{ session['company'] }})</span>
-        <a href="/logout" class="text-sm text-slate-400 hover:text-white">Logout</a>
-    </nav>
-
-    <div class="max-w-5xl mx-auto p-6">
-        <div class="bg-slate-900 border border-slate-800 p-6 rounded-xl mb-6">
-            <h2 class="text-lg font-bold mb-1">Connect Real AWS Account (Read-Only Keys)</h2>
-            <p class="text-slate-400 text-xs mb-4">Scans live EC2 instances, unused storage, open ports, and Indian DPDP S3 region compliance.</p>
-            <form method="POST" action="/scan" class="grid grid-cols-1 md:grid-cols-4 gap-3">
-                <input type="password" name="access_key" required placeholder="AWS Access Key ID" class="bg-slate-800 border border-slate-700 px-3 py-2 rounded-lg text-sm">
-                <input type="password" name="secret_key" required placeholder="AWS Secret Access Key" class="bg-slate-800 border border-slate-700 px-3 py-2 rounded-lg text-sm">
-                <select name="region" class="bg-slate-800 border border-slate-700 px-3 py-2 rounded-lg text-sm">
-                    <option value="ap-south-1">ap-south-1 (Mumbai)</option>
-                    <option value="ap-south-2">ap-south-2 (Hyderabad)</option>
-                    <option value="us-east-1">us-east-1 (N. Virginia)</option>
-                </select>
-                <button type="submit" class="bg-sky-500 hover:bg-sky-600 text-slate-950 font-bold px-4 py-2 rounded-lg">🚀 Scan Real AWS</button>
-            </form>
-        </div>
-
-        {% if error_msg %}
-        <div class="bg-rose-950 border border-rose-500 text-rose-300 px-4 py-3 rounded-lg mb-6">⚠️ {{ error_msg }}</div>
-        {% endif %}
-
-        {% if findings is not none %}
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-            <div class="bg-slate-900 border border-slate-800 p-5 rounded-xl">
-                <p class="text-slate-400 text-xs">REAL MONTHLY SAVINGS</p>
-                <p class="text-2xl font-extrabold text-emerald-400 mt-1">₹{{ "{:,}".format(savings) }}</p>
-            </div>
-            <div class="bg-slate-900 border border-slate-800 p-5 rounded-xl">
-                <p class="text-slate-400 text-xs">SECURITY & DPDP RISKS</p>
-                <p class="text-2xl font-extrabold text-rose-400 mt-1">{{ findings|length }}</p>
-            </div>
-            <div class="bg-slate-900 border border-slate-800 p-5 rounded-xl">
-                <p class="text-slate-400 text-xs">🇮🇳 DPDP COMPLIANCE SCORE</p>
-                <p class="text-2xl font-extrabold text-amber-400 mt-1">{{ dpdp_score }} / 100</p>
-            </div>
-        </div>
-
-        <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-            <div class="px-6 py-4 border-b border-slate-800 font-bold">🔍 Real AWS Scan Findings</div>
-            {% if findings|length == 0 %}
-            <div class="p-6 text-emerald-400 font-semibold">🎉 Clean! No cost leaks or DPDP violations found in your AWS account.</div>
-            {% else %}
-            <div class="divide-y divide-slate-800">
-                {% for f in findings %}
-                <div class="p-5 flex justify-between items-center">
-                    <div>
-                        <span class="text-xs font-bold px-2 py-0.5 rounded bg-rose-950 text-rose-400">{{ f.severity }}</span>
-                        <span class="text-xs font-semibold text-sky-400 ml-2">{{ f.category }}</span>
-                        <p class="font-semibold mt-1">{{ f.resource }} — {{ f.issue }}</p>
-                        <code class="text-xs text-slate-400 bg-slate-950 px-2 py-1 rounded mt-2 inline-block">{{ f.cmd }}</code>
-                    </div>
-                    {% if f.savings > 0 %}
-                    <span class="text-emerald-400 font-bold text-sm">Save ₹{{ "{:,}".format(f.savings) }}/mo</span>
-                    {% endif %}
-                </div>
-                {% endfor %}
-            </div>
-            {% endif %}
-        </div>
-        {% endif %}
-    </div>
-    {% endif %}
+    <div class="p-6 text-emerald-400 text-sm">Clean! Zero leaks or DPDP violations detected.</div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
 </body>
-</html>
-"""
+</html>"""
 
-def scan_aws(ak, sk, region):
-    results = []
-    sess = boto3.Session(aws_access_key_id=ak, aws_secret_access_key=sk, region_name=region)
-    ec2 = sess.client("ec2")
-    s3 = sess.client("s3")
-
-    for r in ec2.describe_instances(Filters=[{"Name": "instance-state-name", "Values": ["running"]}])["Reservations"]:
-        for inst in r["Instances"]:
-            results.append({
-                "category": "FinOps (Running Server)",
-                "resource": f"{inst['InstanceId']} ({inst['InstanceType']})",
-                "issue": "Active EC2 instance running—verify if idle",
-                "severity": "MEDIUM",
-                "savings": 2500,
-                "cmd": f"aws ec2 stop-instances --instance-ids {inst['InstanceId']} --region {region}"
-            })
-
-    for v in ec2.describe_volumes(Filters=[{"Name": "status", "Values": ["available"]}])["Volumes"]:
-        results.append({
-            "category": "FinOps (Cost Leak)",
-            "resource": v["VolumeId"],
-            "issue": f"Unattached EBS storage ({v['Size']} GB) wasting money",
-            "severity": "HIGH",
-            "savings": v["Size"] * 8,
-            "cmd": f"aws ec2 delete-volume --volume-id {v['VolumeId']} --region {region}"
-        })
-
-    for sg in ec2.describe_security_groups()["SecurityGroups"]:
-        for perm in sg.get("IpPermissions", []):
-            port = perm.get("FromPort")
-            if port in:
-                for ip in perm.get("IpRanges", []):
-                    if ip.get("CidrIp") == "0.0.0.0/0":
-                        results.append({
-                            "category": "Cloud Security",
-                            "resource": sg["GroupId"],
-                            "issue": f"Port {port} open publicly to 0.0.0.0/0",
-                            "severity": "CRITICAL",
-                            "savings": 0,
-                            "cmd": f"aws ec2 revoke-security-group-ingress --group-id {sg['GroupId']} --protocol tcp --port {port} --cidr 0.0.0.0/0"
-                        })
-
-    for b in s3.list_buckets()["Buckets"]:
-        name = b["Name"]
-        loc = s3.get_bucket_location(Bucket=name)["LocationConstraint"] or "us-east-1"
-        if loc not in ["ap-south-1", "ap-south-2"]:
-            results.append({
-                "category": "DPDP Compliance",
-                "resource": f"s3://{name}",
-                "issue": f"Data stored in '{loc}' (Outside India) — DPDP Risk",
-                "severity": "CRITICAL",
-                "savings": 0,
-                "cmd": f"aws s3 mb s3://{name}-india --region ap-south-1"
-            })
-    return results
+def zero_trust_scan(role_arn, ext_id, region):
+    findings = []
+    sts = boto3.client("sts")
+    assumed = sts.assume_role(RoleArn=role_arn, RoleSessionName="DDZeroTrustAudit", ExternalId=ext_id, DurationSeconds=900)
+    creds = assumed["Credentials"]
+    try:
+        sess = boto3.Session(
+            aws_access_key_id=creds["AccessKeyId"],
+            aws_secret_access_key=creds["SecretAccessKey"],
+            aws_session_token=creds["SessionToken"],
+            region_name=region,
+        )
+        ec2 = sess.client("ec2")
+        s3 = sess.client("s3")
+        for vol in ec2.describe_volumes(Filters=[{"Name": "status", "Values": ["available"]}])["Volumes"]:
+            findings.append({"cat": "FinOps", "res": vol["VolumeId"], "msg": f"Idle EBS ({vol['Size']}GB)", "sev": "HIGH", "save": vol["Size"] * 8})
+        for sg in ec2.describe_security_groups()["SecurityGroups"]:
+            for p in sg.get("IpPermissions", []):
+                if p.get("FromPort") in (22, 3389, 5432):
+                    for r in p.get("IpRanges", []):
+                        if r.get("CidrIp") == "0.0.0.0/0":
+                            findings.append({"cat": "Security", "res": sg["GroupId"], "msg": f"Port {p['FromPort']} open to world", "sev": "CRITICAL", "save": 0})
+        for b in s3.list_buckets()["Buckets"]:
+            loc = s3.get_bucket_location(Bucket=b["Name"])["LocationConstraint"] or "us-east-1"
+            if loc not in ("ap-south-1", "ap-south-2"):
+                findings.append({"cat": "DPDP Act", "res": b["Name"], "msg": f"Stored in {loc} outside India", "sev": "CRITICAL", "save": 0})
+    finally:
+        del creds
+    return findings
 
 @app.route("/")
-def home():
-    return render_template_string(HTML_TEMPLATE, findings=None)
+def index():
+    return render_template_string(PAGE_HTML, items=None)
 
 @app.route("/login", methods=["POST"])
+@limiter.limit("10 per minute")
 def login():
-    session["company"] = request.form.get("company")
-    return redirect(url_for("home"))
+    session["org"] = request.form.get("org", "").strip()[:60]
+    return redirect(url_for("index"))
 
 @app.route("/logout")
 def logout():
     session.clear()
-    return redirect(url_for("home"))
+    return redirect(url_for("index"))
 
 @app.route("/scan", methods=["POST"])
+@limiter.limit("15 per minute")
 def scan():
-    ak = request.form.get("access_key", "").strip()
-    sk = request.form.get("secret_key", "").strip()
-    region = request.form.get("region", "ap-south-1")
+    arn = request.form.get("role_arn", "").strip()
+    ext = request.form.get("ext_id", "").strip()
+    reg = request.form.get("region", "ap-south-1")
+    if not arn.startswith("arn:aws:iam::"):
+        return render_template_string(PAGE_HTML, items=None, err="Invalid IAM Role ARN format.")
     try:
-        findings = scan_aws(ak, sk, region)
-        savings = sum(f["savings"] for f in findings)
-        dpdp_issues = sum(1 for f in findings if f["category"] == "DPDP Compliance")
-        dpdp_score = max(100 - (dpdp_issues * 30), 20)
-        return render_template_string(HTML_TEMPLATE, findings=findings, savings=savings, dpdp_score=dpdp_score)
+        items = zero_trust_scan(arn, ext, reg)
+        savings = sum(i["save"] for i in items)
+        dpdp = sum(1 for i in items if i["cat"] == "DPDP Act")
+        return render_template_string(PAGE_HTML, items=items, savings=savings, score=max(100 - dpdp * 30, 20))
     except Exception as e:
-        return render_template_string(HTML_TEMPLATE, findings=None, error_msg=f"AWS Error: {str(e)}")
+        return render_template_string(PAGE_HTML, items=None, err=f"STS AssumeRole Error: {str(e)}")
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
